@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SADIUL PDF TOOLKIT</title>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef1f6;--card:#fff;--ink:#14213d;--soft:#5b6478;--line:#d5dbe6;--red:#c92a3a;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#10151f;--card:#19202d;--ink:#edf0f7;--soft:#a3acbf;--line:#303a4c;--red:#e5485a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Bricolage Grotesque",system-ui,sans-serif}
+.wrap{max-width:900px;margin:auto;padding:24px 16px}
+h1{font-size:clamp(1.6rem,7vw,2.4rem);font-weight:800;margin:0}
+p{color:var(--soft);margin:4px 0 20px}
+main{display:grid;grid-template-columns:200px 1fr;gap:20px}
+nav{display:flex;flex-direction:column;gap:4px}
+nav a{color:var(--ink);text-decoration:none;padding:8px 12px;border-left:3px solid transparent}
+nav a.on{background:var(--card);border-color:var(--red);font-weight:600}
+section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:20px;min-width:0}
+h2{margin:0 0 12px}
+label{display:block;margin:12px 0 4px;font-weight:600}
+input,select,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:9px;max-width:100%}
+input:not([type=checkbox]),select{width:100%}
+input[type=file]{border:2px dashed var(--line);padding:24px 12px}
+button{cursor:pointer}
+#view canvas{max-width:100%;border:1px solid var(--line);margin-top:12px;cursor:crosshair}
+#go{width:100%;margin-top:18px;background:var(--red);border:0;color:#fff;font-weight:600}
+button:disabled{opacity:.5}
+li{margin:6px 0;overflow-wrap:anywhere}
+li button{padding:0 8px;margin-left:6px}
+#msg{margin:12px 0 0}
+@media(max-width:640px){main{grid-template-columns:1fr}nav{flex-direction:row;overflow-x:auto;white-space:nowrap}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>SADIUL PDF TOOLKIT</h1>
+<p>Your files stay on your device. Nothing is uploaded.</p>
+<main><nav id="nav"></nav><section id="box"></section></main>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const field=(label,html)=>`<label>${label}</label>${html}`;
+const pagesField=hint=>field('Pages',`<input id="pages" placeholder="${hint}">`);
+const pass=field('Password','<input id="pw" type="password">');
+const T={
+merge:['PDF Merge',''],
+edit:['PDF Edit',field('Action','<select id="mode"><option value="text">Add text</option><option value="image">Add image or signature</option><option value="cover">White-out box</option></select>')+field('Text','<input id="text">')+field('Text size','<input id="size" type="number" value="16">')+field('Image','<input id="pic" type="file" accept="image/png,image/jpeg">')+field('Image / box width','<input id="wd" type="number" value="150">')+field('Box height','<input id="ht" type="number" value="30">')+field('Page number','<input id="pno" type="number" value="1" min="1">')+'<p>White-out only hides content. It does not securely erase it.</p><button id="undo">Undo</button> <button id="del">Delete / keep this page</button><div id="view"></div>'],
+convert:['Convert File',field('Convert','<select id="kind"><option value="txt">PDF to Text</option><option value="docx">PDF to Word (text only)</option><option value="word">Word (.docx) to PDF (text only)</option><option value="plain">Text file to PDF</option><option value="png">Image to PNG</option><option value="jpeg">Image to JPG</option><option value="webp">Image to WEBP</option></select>')],
+split:['PDF Split',field('Ranges, separated by ; (empty = every page)','<input id="pages" placeholder="1-3; 4-6">')],
+compress:['PDF Compress',field('Level','<select id="q"><option value="0.45">Strong</option><option value="0.65" selected>Balanced</option><option value="0.85">Light</option></select>')+'<p>Pages become images, so text can no longer be selected.</p>'],
+rotate:['PDF Rotate',field('Angle','<select id="angle"><option>90</option><option>180</option><option>270</option></select>')+pagesField('Empty = all pages')],
+toimg:['PDF to Images',field('Format','<select id="fmt"><option>png</option><option>jpeg</option></select>')],
+img2pdf:['Images to PDF',''],
+extract:['PDF Page Extract',pagesField('1, 3, 5-7')],
+watermark:['PDF Watermark',field('Text (English letters only)','<input id="text" value="CONFIDENTIAL">')+field('Opacity (0.1 to 1)','<input id="op" type="number" min="0.1" max="1" step="0.05" value="0.25">')+field('Font size','<input id="size" type="number" value="48">')],
+protect:['PDF Protect',pass],
+unlock:['PDF Unlock',pass+'<label><input type="checkbox" id="ok"> I own this file or have permission to unlock it.</label>']
+};
+const newCanvas=(w,h)=>Object.assign(document.createElement('canvas'),{width:Math.max(1,Math.ceil(w)),height:Math.max(1,Math.ceil(h))});
+const loadImg=src=>new Promise((ok,no)=>{const i=new Image();i.onload=()=>ok(i);i.onerror=()=>no(Error('Cannot read this image.'));i.src=src});
+let ed;
+async function openEdit(){
+  const file=files[0];if(!file)return;
+  try{ed={doc:await openPdf(file),items:[],del:new Set()};await showPage()}
+  catch(e){ed=null;$('msg').textContent=e.message}
+}
+async function showPage(){
+  if(!ed)return;
+  const n=Math.min(Math.max(1,+$('pno').value||1),ed.doc.numPages);$('pno').value=n;
+  const page=await ed.doc.getPage(n),view=page.getViewport({scale:1}),vp=page.getViewport({scale:1.5});
+  const c=newCanvas(vp.width,vp.height),g=c.getContext('2d');
+  await page.render({canvasContext:g,viewport:vp}).promise;
+  for(const it of ed.items.filter(i=>i.page===n))g.drawImage(it.img,it.px*1.5,it.py*1.5,it.w*1.5,it.h*1.5);
+  $('msg').textContent=ed.del.has(n)?'This page will be deleted.':`Page ${n} of ${ed.doc.numPages}. Tap the page to place.`;
+  c.onclick=e=>addItem(e,c,view,n).catch(x=>$('msg').textContent=x.message);
+  $('view').replaceChildren(c);
+}
+async function addItem(e,c,view,n){
+  const mode=$('mode').value,px=e.offsetX/c.clientWidth*view.width,py=e.offsetY/c.clientHeight*view.height;
+  let w=+$('wd').value,h=+$('ht').value,k;
+  if(mode==='text'){
+    const t=$('text').value,font=`${(+$('size').value||16)*3}px sans-serif`;
+    if(!t)throw Error('Type the text first.');
+    const m=newCanvas(1,1).getContext('2d');m.font=font;
+    k=newCanvas(m.measureText(t).width+6,(+$('size').value||16)*4.5);
+    const g=k.getContext('2d');g.font=font;g.textBaseline='middle';g.fillText(t,3,k.height/2);
+    w=k.width/3;h=k.height/3;
+  }else if(mode==='cover'){
+    k=newCanvas(w,h);const g=k.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,k.width,k.height);
+  }else{
+    const f=$('pic').files[0];if(!f)throw Error('Choose an image first.');
+    const url=URL.createObjectURL(f),i=await loadImg(url);URL.revokeObjectURL(url);
+    k=newCanvas(i.width,i.height);k.getContext('2d').drawImage(i,0,0);h=w*i.height/i.width;
+  }
+  const [x,y]=view.convertToPdfPoint(px,py+h);
+  ed.items.push({page:n,img:k,px,py,w,h,x,y,rot:view.rotation});
+  await showPage();
+}
+const textOf=async f=>{
+  const doc=await openPdf(f),pages=[];
+  for(let i=1;i<=doc.numPages;i++){
+    const c=await (await doc.getPage(i)).getTextContent();
+    pages.push(c.items.map(t=>t.str+(t.hasEOL?'\n':'')).join(''));
+  }
+  if(!pages.join('').trim())throw Error('No selectable text found. Scanned pages need OCR, which this tool does not do.');
+  return pages.join('\n\n');
+};
+async function textToPdf(text){
+  const d=await PDFLib.PDFDocument.create(),W=1190,H=1684,M=110,font='24px sans-serif';
+  const m=newCanvas(1,1).getContext('2d');m.font=font;
+  const lines=[];
+  for(const para of text.split(/\r?\n/)){
+    let line='';
+    for(let word of para.split(/(\s+)/)){
+      if(line&&m.measureText(line+word).width>W-2*M){lines.push(line);line='';word=word.trimStart()}
+      for(const ch of word){if(m.measureText(line+ch).width>W-2*M){lines.push(line);line=''}line+=ch}
+    }
+    lines.push(line);
+  }
+  const per=Math.floor((H-2*M)/36);
+  for(let i=0;i<lines.length;i+=per){
+    const c=newCanvas(W,H),g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,W,H);g.fillStyle='#000';g.font=font;
+    lines.slice(i,i+per).forEach((l,j)=>g.fillText(l,M,M+24+j*36));
+    d.addPage([595,842]).drawImage(await d.embedPng(c.toDataURL()),{x:0,y:0,width:595,height:842});
+  }
+  return d.save();
+}
+async function toDocx(text){
+  const esc=s=>s.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g,'').replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  const z=new JSZip(),ns='http://schemas.openxmlformats.org/';
+  z.file('[Content_Types].xml',`<Types xmlns="${ns}package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`);
+  z.file('_rels/.rels',`<Relationships xmlns="${ns}package/2006/relationships"><Relationship Id="rId1" Type="${ns}officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`);
+  z.file('word/document.xml',`<w:document xmlns:w="${ns}wordprocessingml/2006/main"><w:body>${text.split('\n').map(l=>`<w:p><w:r><w:t xml:space="preserve">${esc(l)}</w:t></w:r></w:p>`).join('')}</w:body></w:document>`);
+  return z.generateAsync({type:'uint8array'});
+}
+let tool,files=[];
+
+function render(){
+  tool=T[location.hash.slice(1)]?location.hash.slice(1):'merge';
+  files=[];
+  $('nav').innerHTML=Object.entries(T).map(([k,v])=>`<a href="#${k}" class="${k===tool?'on':''}">${v[0]}</a>`).join('');
+  const multi=tool==='merge'||tool==='img2pdf';
+  $('box').innerHTML=`<h2>${T[tool][0]}</h2><input type="file" id="file" accept="${tool==='img2pdf'?'image/png,image/jpeg':'application/pdf'}" ${multi?'multiple':''}><ol id="list"></ol>${T[tool][1]}<button id="go">Process and download</button><p id="msg" role="status"></p>`;
+  $('file').onchange=e=>{files=multi?files.concat([...e.target.files]):[...e.target.files];list();if(multi)e.target.value=''};
+  $('go').onclick=run;
+  ed=null;
+  if(tool==='edit'){
+    $('file').onchange=e=>{files=[...e.target.files];ed=null;$('view').replaceChildren();openEdit()};
+    $('pno').onchange=showPage;
+    $('undo').onclick=()=>{if(ed){ed.items.pop();showPage()}};
+    $('del').onclick=()=>{if(ed){const n=+$('pno').value;ed.del.delete(n)||ed.del.add(n);showPage()}};
+  }
+  if(tool==='convert'){
+    const set=()=>{const k=$('kind').value;$('file').accept=k==='word'?'.docx':k==='plain'?'.txt':k==='txt'||k==='docx'?'application/pdf':'image/*';$('file').value='';files=[]};
+    $('kind').onchange=set;set();
+  }
+}
+function list(){
+  $('list').innerHTML='';
+  if(tool!=='merge'&&tool!=='img2pdf')return;
+  files.forEach((f,i)=>{
+    const li=document.createElement('li');li.textContent=f.name;
+    const add=(t,fn)=>{const b=document.createElement('button');b.textContent=t;b.onclick=()=>{fn();list()};li.append(b)};
+    if(i)add('↑',()=>[files[i-1],files[i]]=[files[i],files[i-1]]);
+    add('✕',()=>files.splice(i,1));
+    $('list').append(li);
+  });
+}
+function parse(text,n){
+  const out=[];
+  for(const part of text.split(',').map(s=>s.trim()).filter(Boolean)){
+    const m=part.match(/^(\d+)(?:\s*-\s*(\d+))?$/);
+    const a=m&&+m[1],b=m&&+(m[2]||m[1]);
+    if(!m||a<1||b>n||a>b)throw Error(`Invalid page "${part}". This file has ${n} pages.`);
+    for(let i=a;i<=b;i++)out.push(i-1);
+  }
+  return out;
+}
+function save(data,name,type='application/pdf'){
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([data],{type}));a.download=name;a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),10000);
+}
+const saveZip=async(z,name)=>save(await z.generateAsync({type:'uint8array'}),name,'application/zip');
+const load=async f=>PDFLib.PDFDocument.load(await f.arrayBuffer());
+async function pick(src,ids){
+  const d=await PDFLib.PDFDocument.create();
+  (await d.copyPages(src,ids)).forEach(p=>d.addPage(p));
+  return d.save();
+}
+async function openPdf(file){
+  const base='https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';
+  const js=await import(base+'pdf.min.mjs');
+  js.GlobalWorkerOptions.workerSrc=base+'pdf.worker.min.mjs';
+  return js.getDocument({data:new Uint8Array(await file.arrayBuffer())}).promise;
+}
+async function renderPages(file,scale,each){
+  const doc=await openPdf(file);
+  for(let i=1;i<=doc.numPages;i++){
+    $('msg').textContent=`Page ${i} of ${doc.numPages}`;
+    const page=await doc.getPage(i),viewport=page.getViewport({scale});
+    const c=document.createElement('canvas');c.width=viewport.width;c.height=viewport.height;
+    await page.render({canvasContext:c.getContext('2d'),viewport}).promise;
+    await each(c,i,page.getViewport({scale:1}));
+  }
+}
+const actions={
+  async edit(f){
+    if(!ed)throw Error('Wait for the preview to load.');
+    const d=await load(f);
+    for(const it of ed.items){
+      d.getPage(it.page-1).drawImage(await d.embedPng(it.img.toDataURL()),{x:it.x,y:it.y,width:it.w,height:it.h,rotate:PDFLib.degrees(it.rot)});
+    }
+    if(ed.del.size>=d.getPageCount())throw Error('Keep at least one page.');
+    [...ed.del].sort((a,b)=>b-a).forEach(n=>d.removePage(n-1));
+    save(await d.save(),'edited.pdf');
+  },
+  async convert(f){
+    const k=$('kind').value;
+    if(k==='txt')save(await textOf(f),'converted.txt','text/plain;charset=utf-8');
+    else if(k==='docx')save(await toDocx(await textOf(f)),'converted.docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    else if(k==='plain')save(await textToPdf(await f.text()),'converted.pdf');
+    else if(k==='word'){
+      await new Promise((ok,no)=>{if(window.mammoth)return ok();const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/mammoth@1.11.0/mammoth.browser.min.js';s.onload=ok;s.onerror=()=>no(Error('Could not load the Word reader.'));document.head.append(s)});
+      save(await textToPdf((await mammoth.extractRawText({arrayBuffer:await f.arrayBuffer()})).value),'converted.pdf');
+    }else{
+      const url=URL.createObjectURL(f),i=await loadImg(url);URL.revokeObjectURL(url);
+      const c=newCanvas(i.width,i.height),g=c.getContext('2d');
+      if(k==='jpeg'){g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height)}
+      g.drawImage(i,0,0);
+      const blob=await new Promise(r=>c.toBlob(r,'image/'+k,0.92));
+      if(!blob||blob.type!=='image/'+k)throw Error('This browser cannot create that format.');
+      save(blob,'converted.'+(k==='jpeg'?'jpg':k),blob.type);
+    }
+  },
+  async merge(){
+    if(files.length<2)throw Error('Add at least 2 PDF files.');
+    const d=await PDFLib.PDFDocument.create();
+    for(const f of files){const s=await load(f);(await d.copyPages(s,s.getPageIndices())).forEach(p=>d.addPage(p))}
+    save(await d.save(),'merged.pdf');
+  },
+  async split(f){
+    const s=await load(f),n=s.getPageCount(),text=$('pages').value.trim();
+    const groups=text?text.split(';').filter(g=>g.trim()).map(g=>parse(g,n)):s.getPageIndices().map(i=>[i]);
+    const z=new JSZip();
+    for(let i=0;i<groups.length;i++)z.file(`part-${i+1}.pdf`,await pick(s,groups[i]));
+    await saveZip(z,'split.zip');
+  },
+  async compress(f){
+    const d=await PDFLib.PDFDocument.create();
+    await renderPages(f,1.3,async(c,i,v)=>{
+      const img=await d.embedJpg(c.toDataURL('image/jpeg',+$('q').value));
+      d.addPage([v.width,v.height]).drawImage(img,{x:0,y:0,width:v.width,height:v.height});
+    });
+    const out=await d.save();
+    if(out.length>=f.size)throw Error('This file cannot be made smaller this way. Keep the original.');
+    save(out,'compressed.pdf');
+  },
+  async rotate(f){
+    const d=await load(f),text=$('pages').value.trim();
+    for(const i of text?parse(text,d.getPageCount()):d.getPageIndices()){
+      const p=d.getPage(i);p.setRotation(PDFLib.degrees((p.getRotation().angle+ +$('angle').value)%360));
+    }
+    save(await d.save(),'rotated.pdf');
+  },
+  async toimg(f){
+    const z=new JSZip(),fmt=$('fmt').value;
+    await renderPages(f,2,(c,i)=>z.file(`page-${i}.${fmt}`,c.toDataURL('image/'+fmt,0.92).split(',')[1],{base64:true}));
+    await saveZip(z,'images.zip');
+  },
+  async img2pdf(){
+    const d=await PDFLib.PDFDocument.create();
+    for(const f of files){
+      const b=await f.arrayBuffer(),img=f.type==='image/png'?await d.embedPng(b):await d.embedJpg(b);
+      d.addPage([img.width,img.height]).drawImage(img,{x:0,y:0,width:img.width,height:img.height});
+    }
+    save(await d.save(),'images.pdf');
+  },
+  async extract(f){
+    const s=await load(f),ids=parse($('pages').value,s.getPageCount());
+    if(!ids.length)throw Error('Enter the pages to extract.');
+    save(await pick(s,ids),'extracted.pdf');
+  },
+  async watermark(f){
+    const d=await load(f),font=await d.embedFont(PDFLib.StandardFonts.HelveticaBold);
+    const t=$('text').value,size=+$('size').value,w=font.widthOfTextAtSize(t,size)*0.707;
+    for(const p of d.getPages()){
+      const {width,height}=p.getSize();
+      p.drawText(t,{x:(width-w)/2,y:(height-w)/2,size,font,opacity:+$('op').value,rotate:PDFLib.degrees(45),color:PDFLib.rgb(.5,.5,.5)});
+    }
+    save(await d.save(),'watermarked.pdf');
+  },
+  async protect(f){
+    if(!$('pw').value)throw Error('Enter a password.');
+    const {encryptPDF}=await import('https://cdn.jsdelivr.net/npm/@pdfsmaller/pdf-encrypt@1.2.0/+esm');
+    save(await encryptPDF(new Uint8Array(await f.arrayBuffer()),$('pw').value),'protected.pdf');
+  },
+  async unlock(f){
+    if(!$('ok').checked)throw Error('Confirm that you have permission first.');
+    if(!$('pw').value)throw Error('Enter the file password.');
+    const {decryptPDF}=await import('https://cdn.jsdelivr.net/npm/@pdfsmaller/pdf-decrypt@1.0.1/+esm');
+    save(await decryptPDF(new Uint8Array(await f.arrayBuffer()),$('pw').value),'unlocked.pdf');
+  }
+};
+async function run(){
+  const b=$('go'),msg=$('msg');
+  if(!files.length){msg.textContent='Choose a file first.';return}
+  b.disabled=true;msg.textContent='Working…';
+  try{await actions[tool](files[0]);msg.textContent='Done. Check your downloads.'}
+  catch(e){msg.textContent=e.message}
+  b.disabled=false;
+}
+onhashchange=render;render();
+</script>
+</body>
+</html>
